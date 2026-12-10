@@ -17,7 +17,7 @@ if [ -n "${MF_API_MCP_DIR:-}" ]; then mcp=$MF_API_MCP_DIR
 elif [ -f "$here/../dist/apikey.js" ]; then mcp=$here/..
 else mcp=$here/mf-api-mcp
 fi
-mcp=$(cd "$mcp" 2>/dev/null && pwd) || mcp=
+mcp=$(CDPATH= cd "$mcp" 2>/dev/null && pwd) || mcp=
 [ -n "$mcp" ] && [ -f "$mcp/dist/apikey.js" ] || {
   echo "mf-api-mcp の dist/apikey.js が見つかりません（リポから動かすときは先に npm run build。置き場は MF_API_MCP_DIR で指定できます）" >&2; exit 2; }
 [ -t 0 ] || { echo "端末から実行してください（ssh -t と docker exec -it を付ける）" >&2; exit 2; }
@@ -25,7 +25,7 @@ umask 077
 dir=${MF_API_KEYS_DIR:-$HOME/.mf-api-keys}
 mkdir -p "$dir"
 chmod 700 "$dir"
-dir=$(cd "$dir" && pwd)
+dir=$(CDPATH= cd "$dir" && pwd)
 if [ -d "$dir/$name" ] || { [ -e "$dir/$name" ] && [ ! -f "$dir/$name" ]; }; then
   echo "$dir/$name はファイルではありません（フォルダなど）。別の名前にするか、片付けてからやり直してください" >&2; exit 2
 fi
@@ -41,6 +41,7 @@ trap cleanup EXIT
 trap 'exit 130' INT
 trap 'exit 143' TERM
 trap 'exit 129' HUP
+trap 'exit 131' QUIT
 stty -echo  # 案内を出す前に表示を止める（早く貼り付けても画面に出ないように）
 printf 'APIキーを貼り付けて Enter（画面には出ません）: '
 IFS= read -r key || true
@@ -59,7 +60,8 @@ printf '%s\n' "$key" >"$tmp"
 key=
 export MF_API_KEY_ADD_MCP="$mcp" MF_API_KEY_ADD_NEW="$tmp" MF_API_KEY_ADD_NAME="$name"
 # 1) すでに使っているキー（主のキー・ほかの追加キー）と同じ値なら置かない（mf-api は同じ値の2本目を読まないため）。名前だけ出す
-if ! node --input-type=module -e '
+rc=0
+node --input-type=module -e '
     import { readFileSync } from "node:fs";
     import { pathToFileURL } from "node:url";
     const { readKeySet } = await import(pathToFileURL(process.env.MF_API_KEY_ADD_MCP + "/dist/apikey.js").href);
@@ -68,13 +70,20 @@ if ! node --input-type=module -e '
     try { keys = readKeySet().keys; } catch { /* まだキーが無い */ }
     const same = keys.find((k) => k.value === v);
     if (same) {
-      if (same.name === process.env.MF_API_KEY_ADD_NAME) console.error("同じ名前に、いまと同じキーがもう置かれています。何も変えていません");
-      else console.error(`NG: このキーは、すでに使っているキー「${same.name}」と同じ値です。何も置いていません（別のキーを貼ってください）`);
-      process.exitCode = 1;
+      if (same.name === process.env.MF_API_KEY_ADD_NAME) {
+        console.error("同じ名前に、いまと同じキーがもう置かれています。何も変えていません");
+        process.exit(4);
+      }
+      console.error(`NG: このキーは、すでに使っているキー「${same.name}」と同じ値です。何も置いていません（別のキーを貼ってください）`);
+      process.exit(3);
     }
-  '
-then exit 1
-fi
+  ' || rc=$?
+case $rc in
+  0) ;;
+  3) exit 1 ;;
+  4) exit 0 ;;
+  *) echo "すでにあるキーとの照合に失敗しました（上のエラーを見てください）。置いていません" >&2; exit 1 ;;
+esac
 # 2) 確かめは、置こうとしているキーだけで行う（主のキー・ほかのキーは読ませない）。名前も <名前> で出す
 mkdir "$check"
 ln -s "$tmp" "$check/$name"
