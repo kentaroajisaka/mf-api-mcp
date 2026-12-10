@@ -5,8 +5,24 @@
 #   使い方（あじさかさんの端末から。「APIキーを貼り付けて」の案内が出てから貼る）:
 #   ssh -t vps docker exec -it -u hermes hermes-agent-h40j-hermes-agent-1 /opt/data/mcp/mf-api-key-add staff-01
 #   MF_API_MCP_DIR: mf-api-mcp の置き場（既定: このスクリプトの1つ上のフォルダ。/opt/data/mcp/mf-api-key-add は /opt/data/mcp/mf-api-mcp）
+#   非対話（別の道具からパイプでキーを渡すとき）:
+#     <キーを標準出力に1行で出すもの> | docker exec -i -u hermes <コンテナ> /opt/data/mcp/mf-api-key-add --stdin [--replace] staff-01
+#     --stdin   キーを標準入力の1行目から読む（端末からは使えない。画面に出さないため）
+#     --replace すでに同じ名前のキーがあれば、確かめが通ったときだけ置き換える（--stdin のときは聞けないので、無ければ断る）
 set +x
 set -eu
+from_stdin=0
+replace=0
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --stdin) from_stdin=1; shift ;;
+    --replace) replace=1; shift ;;
+    --) shift; break ;;
+    -*) echo "知らない指定です: $1（使えるのは --stdin と --replace）" >&2; exit 2 ;;
+    *) break ;;
+  esac
+done
+[ $# -le 1 ] || { echo "キーの名前は1つだけ指定してください" >&2; exit 2; }
 name=${1:-}
 case "$name" in
   '' | main | *[!A-Za-z0-9_-]*) echo "キーの名前を英数字・-・_ で1つ指定してください（例: staff-01。main は使えません）" >&2; exit 2 ;;
@@ -20,7 +36,11 @@ fi
 mcp=$(CDPATH= cd "$mcp" 2>/dev/null && pwd) || mcp=
 [ -n "$mcp" ] && [ -f "$mcp/dist/apikey.js" ] || {
   echo "mf-api-mcp の dist/apikey.js が見つかりません（リポから動かすときは先に npm run build。置き場は MF_API_MCP_DIR で指定できます）" >&2; exit 2; }
-[ -t 0 ] || { echo "端末から実行してください（ssh -t と docker exec -it を付ける）" >&2; exit 2; }
+if [ "$from_stdin" = 1 ]; then
+  [ ! -t 0 ] || { echo "--stdin は、キーをパイプで渡すときだけ使えます（端末から打つと画面に出るため）" >&2; exit 2; }
+else
+  [ -t 0 ] || { echo "端末から実行してください（ssh -t と docker exec -it を付ける）" >&2; exit 2; }
+fi
 umask 077
 dir=${MF_API_KEYS_DIR:-$HOME/.mf-api-keys}
 mkdir -p "$dir"
@@ -30,23 +50,36 @@ if [ -d "$dir/$name" ] || { [ -e "$dir/$name" ] && [ ! -f "$dir/$name" ]; }; the
   echo "$dir/$name はファイルではありません（フォルダなど）。別の名前にするか、片付けてからやり直してください" >&2; exit 2
 fi
 if [ -e "$dir/$name" ]; then
-  printf '%s はもうあります。置き換えますか？ y か n だけを入力（ここではキーを貼らないでください） [y/N]: ' "$dir/$name"
-  read -r ans
-  [ "$ans" = y ] || [ "$ans" = Y ] || { echo "やめました"; exit 1; }
+  if [ "$replace" = 1 ]; then
+    echo "$dir/$name はもうあります。確かめが通ったときだけ置き換えます（--replace）"
+  elif [ "$from_stdin" = 1 ]; then
+    echo "$dir/$name はもうあります。置き換えるなら --replace を付けてください。何も置いていません" >&2; exit 1
+  else
+    printf '%s はもうあります。置き換えますか？ y か n だけを入力（ここではキーを貼らないでください） [y/N]: ' "$dir/$name"
+    read -r ans
+    [ "$ans" = y ] || [ "$ans" = Y ] || { echo "やめました"; exit 1; }
+  fi
 fi
 tmp="$dir/.tmp.$$"
 check="$dir/.check.$$"
-cleanup() { stty echo 2>/dev/null || true; rm -f "$tmp"; rm -rf "$check"; }
+cleanup() { [ "$from_stdin" = 1 ] || stty echo 2>/dev/null || true; rm -f "$tmp"; rm -rf "$check"; }
 trap cleanup EXIT
 trap 'exit 130' INT
 trap 'exit 143' TERM
 trap 'exit 129' HUP
 trap 'exit 131' QUIT
-stty -echo  # 案内を出す前に表示を止める（早く貼り付けても画面に出ないように）
-printf 'APIキーを貼り付けて Enter（画面には出ません）: '
-IFS= read -r key || true
-stty echo
-echo
+trap 'exit 141' PIPE  # 出力先が閉じても、一時ファイルを消してから終わる
+key=
+if [ "$from_stdin" = 1 ]; then
+  # 改行で終わらない（途中で切れた）流れは受け付けない
+  IFS= read -r key || { key=; echo "キーが途中で切れていました。何も置いていません" >&2; exit 1; }
+else
+  stty -echo  # 案内を出す前に表示を止める（早く貼り付けても画面に出ないように）
+  printf 'APIキーを貼り付けて Enter（画面には出ません）: '
+  IFS= read -r key || true
+  stty echo
+  echo
+fi
 key=$(printf '%s' "$key" | tr -d ' \r\n\t')
 [ -n "$key" ] || { echo "空でした。何も置いていません" >&2; exit 1; }
 len=${#key}
