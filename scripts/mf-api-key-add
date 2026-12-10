@@ -68,9 +68,11 @@ trap 'exit 130' INT
 trap 'exit 143' TERM
 trap 'exit 129' HUP
 trap 'exit 131' QUIT
+trap 'exit 141' PIPE  # 出力先が閉じても、一時ファイルを消してから終わる
 key=
 if [ "$from_stdin" = 1 ]; then
-  IFS= read -r key || true
+  # 改行で終わらない（途中で切れた）流れは受け付けない
+  IFS= read -r key || { key=; echo "キーが途中で切れていました。何も置いていません" >&2; exit 1; }
 else
   stty -echo  # 案内を出す前に表示を止める（早く貼り付けても画面に出ないように）
   printf 'APIキーを貼り付けて Enter（画面には出ません）: '
