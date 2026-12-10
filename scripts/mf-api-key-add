@@ -1,7 +1,7 @@
 #!/bin/sh
 # MFの複数事業者APIキーを、mf-api の2本目以降のキーとして ~/.mf-api-keys/<名前> に置く。
 # キーは画面に出さず、ファイル（600）にだけ書く。
-# 先にそのキー「だけ」で MF のキー交換と事業者一覧を確かめ、通ったときだけ置く（失敗したら何も置かない・元のキーも残す）。
+# 先にそのキー「だけ」で MF のキー交換と、そのキーで使える事業者の一覧（accessible_offices）を確かめ、通ったときだけ置く（失敗したら何も置かない・元のキーも残す）。
 #   使い方（あじさかさんの端末から。「APIキーを貼り付けて」の案内が出てから貼る）:
 #   ssh -t vps docker exec -it -u hermes hermes-agent-h40j-hermes-agent-1 /opt/data/mcp/mf-api-key-add staff-01
 #   MF_API_MCP_DIR: mf-api-mcp の置き場（既定: このスクリプトの1つ上のフォルダ。/opt/data/mcp/mf-api-key-add は /opt/data/mcp/mf-api-mcp）
@@ -120,19 +120,19 @@ esac
 # 2) 確かめは、置こうとしているキーだけで行う（主のキー・ほかのキーは読ませない）。名前も <名前> で出す
 mkdir "$check"
 ln -s "$tmp" "$check/$name"
-echo "このキーで見える事業者を確かめています…"
+echo "このキーで使える事業者を確かめています…"
 if MF_API_KEY= MF_API_KEY_FILE=/nonexistent MF_API_KEYS_DIR="$check" \
   node --input-type=module -e '
     import { pathToFileURL } from "node:url";
     const { listOffices } = await import(pathToFileURL(process.env.MF_API_KEY_ADD_MCP + "/dist/apikey.js").href);
     try {
+      // listOffices は accessible_offices（このキーで実際に使える事業者。クラウド会計を使えるものだけ）
       const o = await listOffices();
-      const acc = o.filter((x) => x.has_accounting).length;
-      if (o.length === 0 || acc === 0) {
-        console.error(`NG: このキーで見える事業者が ${o.length}社（会計の権限あり ${acc}社）です。アプリポータルでキーの「利用可能事業者」と「会計」のチェックを確かめてください`);
+      if (o.length === 0) {
+        console.error("NG: このキーで使える事業者が 0社 です。アプリポータルでキーの「利用可能事業者」と、利用可能サービスの「会計」のチェックを確かめてください");
         process.exitCode = 1;
       } else {
-        console.log(`OK: このキーで ${o.length}社（会計の権限あり ${acc}社）が見えます`);
+        console.log(`OK: このキーで ${o.length}社が使えます`);
       }
     } catch (e) {
       const msg = String(e.message || e).split("\n")[0];

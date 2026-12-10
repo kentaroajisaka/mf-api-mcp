@@ -12,6 +12,7 @@ import { getJwt } from "../dist/apikey.js";
 const apiBase = "https://api-accounting.moneyforward.com/api/v3";
 const exchangeUrl = "https://api.biz.moneyforward.com/auth/exchange";
 const tenantUrl = "https://api.biz.moneyforward.com/v2/tenant/tenant_user";
+const accessibleUrl = `${apiBase}/accessible_offices`;
 const keyOffices = {
   "key-main": [["1111-0001", "主のキーの会社"], ["9999-0000", "両方にある会社"]],
   "key-staff-01": [["2222-0001", "新しい顧問先A"], ["9999-0000", "両方にある会社"]],
@@ -23,11 +24,12 @@ let client;
 let server;
 let originalFetch;
 const saved = {};
-const calls = { exchange: [], tenant: [], api: [] };
+const calls = { exchange: [], tenant: [], tenantUser: [], api: [] };
 let staff02Broken = false;
 let tenantAllBroken = false;
 let tenantDelayMs = 0;
 let reject401Once = null; // このJWTを1回だけ401で断る
+let rejectAccessible401Once = null; // 事業者一覧で、このJWTを1回だけ401で断る
 
 const jwtOf = (key) => `jwt-for-${key}`;
 const keyOfJwt = (jwt) => jwt.replace(/^jwt-for-/, "");
@@ -58,12 +60,21 @@ before(async () => {
       return Response.json({ access_token: jwtOf(auth), expires_in: 3600 });
     }
     if (url === tenantUrl) {
+      // 発行者が所属している事業者（どのキーでも同じ一覧）。振り分け・一覧には使わないこと
+      calls.tenantUser.push(keyOfJwt(auth));
+      return Response.json({ items: [{ tenant_code: "1111-0001", tenant_name: "主のキーの会社", tenant_user_roles: ["会計:管理者"] }, { tenant_code: "8888-0001", tenant_name: "所属だけの会社", tenant_user_roles: [] }] });
+    }
+    if (url === accessibleUrl) {
       const key = keyOfJwt(auth);
       calls.tenant.push(key);
+      if (rejectAccessible401Once && auth === rejectAccessible401Once) {
+        rejectAccessible401Once = null;
+        return new Response("expired", { status: 401 });
+      }
       if (tenantDelayMs) await new Promise((r) => setTimeout(r, tenantDelayMs));
       if (tenantAllBroken || (key === "key-staff-02" && staff02Broken)) return new Response("broken", { status: 500 });
       return Response.json({
-        items: keyOffices[key].map(([code, name]) => ({ tenant_code: code, tenant_name: name, tenant_user_roles: ["会計:管理者"] })),
+        accessible_offices: keyOffices[key].map(([code, name]) => ({ code, name, type: "corporate", accounting_periods: [] })),
       });
     }
     if (url.startsWith(`${apiBase}/`)) {
@@ -286,4 +297,22 @@ test("短いタイムアウトの呼び出しが切れても、相乗りした�
     tenantDelayMs = 0;
     rmSync(join(dir, "keys", "staff-05"));
   }
+});
+
+test("事業者一覧は accessible_offices（キーで使える事業者）で取り、tenant_user（発行者の所属）は使わない", async () => {
+  const body = parse(await client.callTool({ name: "list_offices", arguments: {} }));
+  assert.ok(!body.offices.some((o) => o.office_code === "8888-0001"), "所属だけの会社は出さない");
+  assert.ok(body.offices.every((o) => o.has_accounting === true && !("roles" in o)));
+  assert.equal(body.with_accounting, body.total);
+  assert.deepEqual(calls.tenantUser, []);
+});
+
+test("事業者一覧が401なら、そのキーの JWT を取り直して一度だけやり直す", async () => {
+  await client.callTool({ name: "list_offices", arguments: {} }); // JWT を覚えさせる
+  calls.exchange.length = 0;
+  rejectAccessible401Once = "jwt-for-key-staff-01";
+  const body = parse(await client.callTool({ name: "list_offices", arguments: {} }));
+  assert.equal(rejectAccessible401Once, null);
+  assert.ok(calls.exchange.includes("key-staff-01"), "staff-01 の JWT を取り直す");
+  assert.deepEqual(body.keys.map((k) => [k.name, k.offices]), [["main", 2], ["staff-01", 2], ["staff-02", 1]]);
 });

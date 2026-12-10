@@ -108,8 +108,8 @@ export function createServer(): McpServer {
 
   server.tool(
     "list_offices",
-    "設定されているAPIキー（複数あれば全部）で使える事業者の一覧を表示する。新規顧問先は自動追加されない。会社が出ない場合は https://app-portal.moneyforward.com/api-keys/ の複数事業者タブで使用中のキーを編集し、利用可能事業者のチェック追加・保存を案内する。",
-    { accounting_only: z.boolean().optional().describe("会計の権限があるものだけに絞る（既定: false）") },
+    "設定されているAPIキー（複数あれば全部）で実際に使える事業者（クラウド会計 API の accessible_offices）の一覧を表示する。新規顧問先は自動追加されない。会社が出ない場合は https://app-portal.moneyforward.com/api-keys/ の複数事業者タブで使用中のキーを編集し、利用可能事業者のチェック追加・保存を案内する。",
+    { accounting_only: z.boolean().optional().describe("互換のための指定。一覧はクラウド会計を使える事業者だけなので、付けても同じ") },
     async ({ accounting_only }) => {
       try {
         const per = await listOfficesByKey();
@@ -124,7 +124,6 @@ export function createServer(): McpServer {
             office_code: o.office_code,
             name: o.name,
             has_accounting: o.has_accounting,
-            roles: o.roles.length,
           })),
         });
       } catch (e) {
