@@ -48,6 +48,7 @@ let server;
 let originalFetch;
 let originalApiKey;
 let originalOfficeCode;
+let originalKeysDir;
 const apiRequests = [];
 let mockResponse;
 
@@ -56,6 +57,9 @@ before(async () => {
   originalApiKey = process.env.MF_API_KEY;
   originalOfficeCode = process.env.MF_OFFICE_CODE;
   process.env.MF_API_KEY = "test-api-key";
+  // 追加のキーは置かない（1本のキーのときは事業者を調べずに呼ぶことの確認も兼ねる）
+  originalKeysDir = process.env.MF_API_KEYS_DIR;
+  process.env.MF_API_KEYS_DIR = "/nonexistent/mf-api-keys";
   delete process.env.MF_OFFICE_CODE;
 
   // API キー交換も会計 API も通信しない。想定外の URL は即失敗させる。
@@ -85,6 +89,8 @@ after(async () => {
   globalThis.fetch = originalFetch;
   if (originalApiKey === undefined) delete process.env.MF_API_KEY;
   else process.env.MF_API_KEY = originalApiKey;
+  if (originalKeysDir === undefined) delete process.env.MF_API_KEYS_DIR;
+  else process.env.MF_API_KEYS_DIR = originalKeysDir;
   if (originalOfficeCode === undefined) delete process.env.MF_OFFICE_CODE;
   else process.env.MF_OFFICE_CODE = originalOfficeCode;
 });
