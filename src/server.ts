@@ -146,7 +146,7 @@ export function createServer(): McpServer {
         return text({
           api_key: keys.length > 1 ? `${keys.length}本（値は表示しません）` : "設定あり（値は表示しません）",
           key_source: keys[0].source,
-          keys: summarizeKeys(per),
+          ...(per.length > 1 || per.some((k) => k.error) ? { keys: summarizeKeys(per) } : {}),
           jwt: "取得できました（1時間有効・自動更新）",
           offices: all.length,
           with_accounting: all.filter((o) => o.has_accounting).length,
