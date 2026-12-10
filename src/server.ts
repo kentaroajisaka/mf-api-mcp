@@ -3,7 +3,7 @@ import { z } from "zod";
 import { readFileSync } from "node:fs";
 import { basename } from "node:path";
 import { api, encodePathId, defaultOfficeCode } from "./rest.js";
-import { listOffices, getJwt, readApiKey } from "./apikey.js";
+import { getJwt, listOfficesByKey, mergeOffices, readApiKeys, summarizeKeys } from "./apikey.js";
 import { registerBoxTools } from "./box-tools.js";
 import { registerBookkeepingTools } from "./bookkeeping-tools.js";
 import { registerJournalRuleTools } from "./journal-rules.js";
@@ -53,6 +53,7 @@ export function createServer(): McpServer {
 
 ## 認証
 - APIキーは環境変数 MF_API_KEY か ~/.mf-api-key（600）に置く
+- 1本のキーに入れられる事業者は100社まで。2本目以降は ~/.mf-api-keys/<名前>（600、1ファイル1キー）に置く。呼び出しごとに office_code からその事業者が入っているキーを選ぶ。list_offices は全キーの合計
 - 発行: アプリポータル → APIキー管理 → **複数事業者タブ** → 新規登録
   - 利用可能サービス: **会計** と **事業者情報**
   - 利用可能事業者: ページ送りも確認し、このキーでアクセスしたい会社だけ選ぶ。「全選択」は表示中のページ分だけになる場合がある
@@ -107,14 +108,16 @@ export function createServer(): McpServer {
 
   server.tool(
     "list_offices",
-    "このAPIキーで使える事業者の一覧を表示する。新規顧問先は自動追加されない。会社が出ない場合は https://app-portal.moneyforward.com/api-keys/ の複数事業者タブで使用中のキーを編集し、利用可能事業者のチェック追加・保存を案内する。",
+    "設定されているAPIキー（複数あれば全部）で使える事業者の一覧を表示する。新規顧問先は自動追加されない。会社が出ない場合は https://app-portal.moneyforward.com/api-keys/ の複数事業者タブで使用中のキーを編集し、利用可能事業者のチェック追加・保存を案内する。",
     { accounting_only: z.boolean().optional().describe("会計の権限があるものだけに絞る（既定: false）") },
     async ({ accounting_only }) => {
       try {
-        const all = await listOffices();
+        const per = await listOfficesByKey();
+        const all = mergeOffices(per);
         const list = accounting_only ? all.filter((o) => o.has_accounting) : all;
         return text({
           total: all.length,
+          ...(per.length > 1 || per.some((k) => k.error) ? { keys: summarizeKeys(per) } : {}),
           with_accounting: all.filter((o) => o.has_accounting).length,
           default_office_code: defaultOfficeCode() ?? null,
           offices: list.map((o) => ({
@@ -136,12 +139,14 @@ export function createServer(): McpServer {
     {},
     async () => {
       try {
-        readApiKey();
+        const keys = readApiKeys();
         await getJwt();
-        const all = await listOffices();
+        const per = await listOfficesByKey();
+        const all = mergeOffices(per);
         return text({
-          api_key: "設定あり（値は表示しません）",
-          key_source: process.env.MF_API_KEY ? "環境変数 MF_API_KEY" : (process.env.MF_API_KEY_FILE ?? "~/.mf-api-key"),
+          api_key: keys.length > 1 ? `${keys.length}本（値は表示しません）` : "設定あり（値は表示しません）",
+          key_source: keys[0].source,
+          ...(per.length > 1 || per.some((k) => k.error) ? { keys: summarizeKeys(per) } : {}),
           jwt: "取得できました（1時間有効・自動更新）",
           offices: all.length,
           with_accounting: all.filter((o) => o.has_accounting).length,
@@ -170,6 +175,7 @@ export function createServer(): McpServer {
         env: {
           MF_API_KEY: process.env.MF_API_KEY ? "設定あり" : "未設定",
           MF_API_KEY_FILE: process.env.MF_API_KEY_FILE ?? "未設定（~/.mf-api-key を見る）",
+          MF_API_KEYS_DIR: process.env.MF_API_KEYS_DIR ?? "未設定（~/.mf-api-keys/ を見る。2本目以降のキー）",
           MF_OFFICE_CODE: process.env.MF_OFFICE_CODE ?? "未設定",
         },
       });

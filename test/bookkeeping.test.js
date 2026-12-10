@@ -313,11 +313,11 @@ test("resuming a failed collection reuses only successful reads with the same of
   } finally { await rm(root, { recursive: true, force: true }); }
 });
 test("MCP exposes shared batches and zero-pending scan works through the MCP client", async () => {
-  const originalFetch = globalThis.fetch, originalKey = process.env.MF_API_KEY;
+  const originalFetch = globalThis.fetch, originalKey = process.env.MF_API_KEY, originalKeysDir = process.env.MF_API_KEYS_DIR;
   const dir = await mkdtemp(join(tmpdir(), "mf-mcp-batch-test-"));
   const server = createServer(), client = new Client({ name: "batch-test", version: "1" });
   try {
-    process.env.MF_API_KEY = "synthetic-key";
+    process.env.MF_API_KEY = "synthetic-key"; process.env.MF_API_KEYS_DIR = join(dir, "no-extra-keys");
     globalThis.fetch = async (url, init) => {
       if (String(url).endsWith("/auth/exchange")) return Response.json({ access_token: "synthetic-jwt", expires_in: 3600 });
       const u = new URL(url); assert.equal(u.searchParams.get("office_code"), "test-office-b"); assert.equal(init.method, "GET");
@@ -332,6 +332,7 @@ test("MCP exposes shared batches and zero-pending scan works through the MCP cli
   } finally {
     await client.close(); await server.close(); globalThis.fetch = originalFetch;
     if (originalKey === undefined) delete process.env.MF_API_KEY; else process.env.MF_API_KEY = originalKey;
+    if (originalKeysDir === undefined) delete process.env.MF_API_KEYS_DIR; else process.env.MF_API_KEYS_DIR = originalKeysDir;
     await rm(dir, { recursive: true, force: true });
   }
 });

@@ -65,11 +65,12 @@ export async function api(
       signal: opts.signal,
     });
 
-  let res = await doFetch(await getJwt(false, opts.signal));
+  // キーが2本以上なら、この事業者が入っているキーを選ぶ
+  let res = await doFetch(await getJwt(false, opts.signal, office));
 
   // JWT は1時間で切れる。401 は一度だけ取り直してリトライ。
   if (res.status === 401) {
-    res = await doFetch(await getJwt(true, opts.signal));
+    res = await doFetch(await getJwt(true, opts.signal, office));
   }
 
   const text = await res.text();
