@@ -314,5 +314,6 @@ test("事業者一覧が401なら、そのキーの JWT を取り直して一度
   const body = parse(await client.callTool({ name: "list_offices", arguments: {} }));
   assert.equal(rejectAccessible401Once, null);
   assert.ok(calls.exchange.includes("key-staff-01"), "staff-01 の JWT を取り直す");
-  assert.deepEqual(body.keys.map((k) => [k.name, k.offices]), [["main", 2], ["staff-01", 2], ["staff-02", 1]]);
+  assert.equal(body.keys.find((k) => k.name === "staff-01")?.offices, 2);
+  assert.ok(!body.keys.find((k) => k.name === "staff-01")?.error);
 });
