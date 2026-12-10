@@ -18,13 +18,19 @@
  * キーが1本だけなら、これまでと同じく事業者を調べずにそのキーで呼ぶ。
  * 2本以上あるときは、事業者番号からその事業者が入っているキーを選ぶ
  * （同じ事業者が複数のキーに入っていれば、主のキー → 名前順の先のキー）。
+ *
+ * 「キーに入っている事業者」は、クラウド会計 API の accessible_offices（そのキーで実際に使える事業者）で決める。
+ * tenant_user は「発行者が所属している事業者」を返し、キーの「利用可能事業者」の選択とは関係がないので使わない
+ * （同じ人が発行した2本のキーは、tenant_user ではどちらも同じ一覧になり、振り分けを誤る）。
+ * MF リリースノート: 「複数事業者APIキーでは、アプリポータルで有効化した事業者のみが返却されます」。
+ * クラウド会計を使えない事業者は含まれない。職員用 mf-api（mf-api-staff）の listAccessibleOffices と同じ考え方。
  */
 import { readFileSync, readdirSync, statSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 
 const EXCHANGE_URL = "https://api.biz.moneyforward.com/auth/exchange";
-const TENANT_URL = "https://api.biz.moneyforward.com/v2/tenant/tenant_user";
+const ACCESSIBLE_URL = "https://api-accounting.moneyforward.com/api/v3/accessible_offices";
 
 /** 事業者→キーの対応を引き直すまでの時間。見つからない事業者が来たときはその場で引き直す */
 const OFFICE_MAP_TTL_MS = 60 * 60_000;
@@ -42,7 +48,7 @@ export type KeySource = {
 export type Office = {
   office_code: string;
   name: string;
-  roles: string[];
+  /** accessible_offices に入るのはクラウド会計を使える事業者だけなので、いつも true */
   has_accounting: boolean;
 };
 
@@ -180,28 +186,23 @@ async function jwtFor(key: KeySource, force: boolean, signal?: AbortSignal): Pro
   return body.access_token;
 }
 
+/** このキーで実際に使える事業者（accessible_offices）。JWT が先に失効していたら一度だけ取り直す */
 async function officesOfKey(key: KeySource, signal?: AbortSignal): Promise<Office[]> {
-  const res = await fetchFor(key, TENANT_URL, {
-    headers: { Authorization: `Bearer ${await jwtFor(key, false, signal)}`, Accept: "application/json" },
-    signal,
-  });
+  const get = async (force: boolean) =>
+    fetchFor(key, ACCESSIBLE_URL, {
+      headers: { Authorization: `Bearer ${await jwtFor(key, force, signal)}`, Accept: "application/json" },
+      signal,
+    });
+  let res = await get(false);
+  if (res.status === 401) res = await get(true);
   const text = await res.text();
   if (!res.ok) throw new Error(`事業者一覧の取得に失敗（キー「${key.name}」）: HTTP ${res.status}\n${text}`);
 
-  const items = (JSON.parse(text).items ?? []) as Array<{
-    tenant_code: string;
-    tenant_name: string;
-    tenant_user_roles?: string[];
-  }>;
-  return items.map((o) => {
-    const roles = o.tenant_user_roles ?? [];
-    return {
-      office_code: o.tenant_code,
-      name: o.tenant_name,
-      roles,
-      has_accounting: roles.some((r) => r.includes("会計")),
-    };
-  });
+  // ページ送りは無い（2026-12-10 実測: 応答のキーは accessible_offices だけで、167社が1回で返った）
+  const items = (JSON.parse(text).accessible_offices ?? []) as Array<{ code?: string; name?: string }>;
+  return items
+    .filter((o): o is { code: string; name?: string } => typeof o.code === "string" && o.code !== "")
+    .map((o) => ({ office_code: o.code, name: o.name ?? "", has_accounting: true }));
 }
 
 export type KeyOffices = { name: string; source: string; offices: Office[] | null; error?: string };

@@ -12,6 +12,7 @@ import { getJwt } from "../dist/apikey.js";
 const apiBase = "https://api-accounting.moneyforward.com/api/v3";
 const exchangeUrl = "https://api.biz.moneyforward.com/auth/exchange";
 const tenantUrl = "https://api.biz.moneyforward.com/v2/tenant/tenant_user";
+const accessibleUrl = `${apiBase}/accessible_offices`;
 const keyOffices = {
   "key-main": [["1111-0001", "主のキーの会社"], ["9999-0000", "両方にある会社"]],
   "key-staff-01": [["2222-0001", "新しい顧問先A"], ["9999-0000", "両方にある会社"]],
@@ -23,11 +24,13 @@ let client;
 let server;
 let originalFetch;
 const saved = {};
-const calls = { exchange: [], tenant: [], api: [] };
+const calls = { exchange: [], accessible: [], tenantUser: [], api: [] };
 let staff02Broken = false;
-let tenantAllBroken = false;
-let tenantDelayMs = 0;
+let accessibleAllBroken = false;
+let accessibleDelayMs = 0;
 let reject401Once = null; // このJWTを1回だけ401で断る
+let oddRows = false; // staff-02 の一覧に、番号の欠けた行・名前の欠けた行を混ぜる
+let rejectAccessible401Once = null; // 事業者一覧で、このJWTを1回だけ401で断る
 
 const jwtOf = (key) => `jwt-for-${key}`;
 const keyOfJwt = (jwt) => jwt.replace(/^jwt-for-/, "");
@@ -58,12 +61,24 @@ before(async () => {
       return Response.json({ access_token: jwtOf(auth), expires_in: 3600 });
     }
     if (url === tenantUrl) {
+      // 発行者が所属している事業者（どのキーでも同じ一覧）。振り分け・一覧には使わないこと
+      calls.tenantUser.push(keyOfJwt(auth));
+      return Response.json({ items: [{ tenant_code: "1111-0001", tenant_name: "主のキーの会社", tenant_user_roles: ["会計:管理者"] }, { tenant_code: "8888-0001", tenant_name: "所属だけの会社", tenant_user_roles: [] }] });
+    }
+    if (url === accessibleUrl) {
       const key = keyOfJwt(auth);
-      calls.tenant.push(key);
-      if (tenantDelayMs) await new Promise((r) => setTimeout(r, tenantDelayMs));
-      if (tenantAllBroken || (key === "key-staff-02" && staff02Broken)) return new Response("broken", { status: 500 });
+      calls.accessible.push(key);
+      if (rejectAccessible401Once && auth === rejectAccessible401Once) {
+        rejectAccessible401Once = null;
+        return new Response("expired", { status: 401 });
+      }
+      if (accessibleDelayMs) await new Promise((r) => setTimeout(r, accessibleDelayMs));
+      if (accessibleAllBroken || (key === "key-staff-02" && staff02Broken)) return new Response("broken", { status: 500 });
       return Response.json({
-        items: keyOffices[key].map(([code, name]) => ({ tenant_code: code, tenant_name: name, tenant_user_roles: ["会計:管理者"] })),
+        accessible_offices: [
+          ...keyOffices[key].map(([code, name]) => ({ code, name, type: "corporate", accounting_periods: [] })),
+          ...(key === "key-staff-02" && oddRows ? [{ name: "番号の無い行" }, { code: "", name: "空の番号" }, { code: "4444-0001" }] : []),
+        ],
       });
     }
     if (url.startsWith(`${apiBase}/`)) {
@@ -162,11 +177,11 @@ test("同時に呼んでも、事業者一覧はキーごとに1回だけ引く"
   // 30秒の間隔を過ぎた扱いにするため、見つからない事業者を2回目以降に混ぜずに、キーを1本足して取り直させる
   writeFileSync(join(dir, "keys", "staff-03"), "key-staff-02-copy", { mode: 0o600 });
   keyOffices["key-staff-02-copy"] = [["5555-0001", "足したキーの会社"]];
-  calls.tenant.length = 0;
+  calls.accessible.length = 0;
   const offices = ["1111-0001", "2222-0001", "3333-0001", "5555-0001", "1111-0001"];
   const results = await Promise.all(offices.map((o) => client.callTool({ name: "mfc_ca_getAccounts", arguments: { office_code: o } })));
   for (const r of results) assert.equal(r.isError, undefined, JSON.stringify(r.content));
-  assert.deepEqual([...calls.tenant].sort(), ["key-main", "key-staff-01", "key-staff-02", "key-staff-02-copy"]);
+  assert.deepEqual([...calls.accessible].sort(), ["key-main", "key-staff-01", "key-staff-02", "key-staff-02-copy"]);
 });
 
 test("401 のときは同じキーで JWT を取り直す", async () => {
@@ -180,7 +195,7 @@ test("401 のときは同じキーで JWT を取り直す", async () => {
 });
 
 test("一覧が一時的に全部取れなくても、前の対応で使い続け「入っていない」とは言わない", async () => {
-  tenantAllBroken = true;
+  accessibleAllBroken = true;
   try {
     // 取り直しを起こす（全部失敗）
     const lst = await client.callTool({ name: "list_offices", arguments: {} });
@@ -195,7 +210,7 @@ test("一覧が一時的に全部取れなくても、前の対応で使い続�
     assert.match(miss.content[0].text, /決められませんでした/);
     assert.doesNotMatch(miss.content[0].text, /入っていません/);
   } finally {
-    tenantAllBroken = false;
+    accessibleAllBroken = false;
   }
 });
 
@@ -273,7 +288,7 @@ test("事業者が別のキーへ移ったあとに古いキーが失敗して�
 test("短いタイムアウトの呼び出しが切れても、相乗りした別の呼び出しは巻き込まれない", async () => {
   writeFileSync(join(dir, "keys", "staff-05"), "key-staff-02-copy2", { mode: 0o600 }); // 取り直しを起こす
   keyOffices["key-staff-02-copy2"] = [["6666-0001", "もう1つの会社"]];
-  tenantDelayMs = 200;
+  accessibleDelayMs = 200;
   try {
     calls.api.length = 0;
     const short = getJwt(false, AbortSignal.timeout(20), "1111-0001");
@@ -283,7 +298,40 @@ test("短いタイムアウトの呼び出しが切れても、相乗りした�
     assert.equal(r.isError, undefined, JSON.stringify(r.content));
     assert.deepEqual(calls.api, [{ office: "2222-0001", key: "key-staff-01" }]);
   } finally {
-    tenantDelayMs = 0;
+    accessibleDelayMs = 0;
     rmSync(join(dir, "keys", "staff-05"));
+  }
+});
+
+test("事業者一覧は accessible_offices（キーで使える事業者）で取り、tenant_user（発行者の所属）は使わない", async () => {
+  const body = parse(await client.callTool({ name: "list_offices", arguments: {} }));
+  assert.ok(!body.offices.some((o) => o.office_code === "8888-0001"), "所属だけの会社は出さない");
+  assert.ok(body.offices.every((o) => o.has_accounting === true && !("roles" in o)));
+  assert.equal(body.with_accounting, body.total);
+  assert.deepEqual(calls.tenantUser, []);
+});
+
+test("事業者一覧が401なら、そのキーの JWT を取り直して一度だけやり直す", async () => {
+  await client.callTool({ name: "list_offices", arguments: {} }); // JWT を覚えさせる
+  calls.exchange.length = 0;
+  rejectAccessible401Once = "jwt-for-key-staff-01";
+  const body = parse(await client.callTool({ name: "list_offices", arguments: {} }));
+  assert.equal(rejectAccessible401Once, null);
+  assert.ok(calls.exchange.includes("key-staff-01"), "staff-01 の JWT を取り直す");
+  assert.equal(body.keys.find((k) => k.name === "staff-01")?.offices, 2);
+  assert.ok(!body.keys.find((k) => k.name === "staff-01")?.error);
+});
+
+test("事業者一覧の番号の欠けた行は捨て、名前の欠けた行は名前を空にして使う", async () => {
+  oddRows = true;
+  try {
+    const body = parse(await client.callTool({ name: "list_offices", arguments: {} }));
+    const staff02 = body.keys.find((k) => k.name === "staff-02");
+    assert.equal(staff02.offices, keyOffices["key-staff-02"].length + 1);
+    const added = body.offices.find((o) => o.office_code === "4444-0001");
+    assert.equal(added?.name, "");
+    assert.ok(body.offices.every((o) => typeof o.office_code === "string" && o.office_code !== ""));
+  } finally {
+    oddRows = false;
   }
 });
