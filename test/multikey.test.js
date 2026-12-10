@@ -6,6 +6,7 @@ import { join } from "node:path";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import { createServer } from "../dist/server.js";
+import { getJwt } from "../dist/apikey.js";
 
 // 主のキー（main）と、追加のキー2本（staff-01・staff-02）。値は試験用の作り物
 const apiBase = "https://api-accounting.moneyforward.com/api/v3";
@@ -234,5 +235,55 @@ test("通信の例外の文面（ヘッダーの値が入ることがある）�
   } finally {
     globalThis.fetch = saved;
     rmSync(join(dir, "keys", "staff-04"));
+  }
+});
+
+test("1本のキーの一覧が取れないときは、そのキーの前回の対応で使い続ける", async () => {
+  await client.callTool({ name: "list_offices", arguments: {} });
+  staff02Broken = true;
+  try {
+    await client.callTool({ name: "list_offices", arguments: {} }); // staff-02 だけ失敗
+    calls.api.length = 0;
+    const r = await client.callTool({ name: "mfc_ca_getAccounts", arguments: { office_code: "3333-0001" } });
+    assert.equal(r.isError, undefined, JSON.stringify(r.content));
+    assert.deepEqual(calls.api, [{ office: "3333-0001", key: "key-staff-02" }]);
+  } finally {
+    staff02Broken = false;
+  }
+});
+
+test("事業者が別のキーへ移ったあとに古いキーが失敗しても、新しいキーへ送る", async () => {
+  await client.callTool({ name: "list_offices", arguments: {} });
+  const moved = keyOffices["key-staff-02"].shift(); // 3333-0001 を staff-02 から staff-01 へ
+  keyOffices["key-staff-01"].push(moved);
+  staff02Broken = true;
+  try {
+    await client.callTool({ name: "list_offices", arguments: {} });
+    calls.api.length = 0;
+    const r = await client.callTool({ name: "mfc_ca_getAccounts", arguments: { office_code: "3333-0001" } });
+    assert.equal(r.isError, undefined, JSON.stringify(r.content));
+    assert.deepEqual(calls.api, [{ office: "3333-0001", key: "key-staff-01" }]);
+  } finally {
+    staff02Broken = false;
+    keyOffices["key-staff-01"].pop();
+    keyOffices["key-staff-02"].unshift(moved);
+  }
+});
+
+test("短いタイムアウトの呼び出しが切れても、相乗りした別の呼び出しは巻き込まれない", async () => {
+  writeFileSync(join(dir, "keys", "staff-05"), "key-staff-02-copy2", { mode: 0o600 }); // 取り直しを起こす
+  keyOffices["key-staff-02-copy2"] = [["6666-0001", "もう1つの会社"]];
+  tenantDelayMs = 200;
+  try {
+    calls.api.length = 0;
+    const short = getJwt(false, AbortSignal.timeout(20), "1111-0001");
+    const other = client.callTool({ name: "mfc_ca_getAccounts", arguments: { office_code: "2222-0001" } });
+    await assert.rejects(short);
+    const r = await other;
+    assert.equal(r.isError, undefined, JSON.stringify(r.content));
+    assert.deepEqual(calls.api, [{ office: "2222-0001", key: "key-staff-01" }]);
+  } finally {
+    tenantDelayMs = 0;
+    rmSync(join(dir, "keys", "staff-05"));
   }
 });

@@ -249,11 +249,15 @@ function fingerprintOf(keys: KeySource[]): string {
 function remember(fingerprint: string, keys: KeySource[], per: KeyOffices[]): OfficeMap {
   const prev = officeMap;
   const byOffice = new Map<string, string>();
+  // 先に今回取れたキーの対応を入れ、取れなかったキーの前回の対応は、まだ無い事業者にだけ足す
+  // （事業者が別のキーへ移ったあとに古いキーが失敗しても、古いキーへ送らない）
   for (const k of keys) {
     const got = per.find((p) => p.name === k.name);
-    if (got?.offices) {
-      for (const o of got.offices) if (!byOffice.has(o.office_code)) byOffice.set(o.office_code, k.name);
-    } else if (prev) {
+    for (const o of got?.offices ?? []) if (!byOffice.has(o.office_code)) byOffice.set(o.office_code, k.name);
+  }
+  if (prev) {
+    for (const k of keys) {
+      if (per.find((p) => p.name === k.name)?.offices) continue;
       for (const [office, name] of prev.byOffice) if (name === k.name && !byOffice.has(office)) byOffice.set(office, k.name);
     }
   }
