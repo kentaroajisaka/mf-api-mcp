@@ -198,6 +198,7 @@ async function officesOfKey(key: KeySource, signal?: AbortSignal): Promise<Offic
   const text = await res.text();
   if (!res.ok) throw new Error(`事業者一覧の取得に失敗（キー「${key.name}」）: HTTP ${res.status}\n${text}`);
 
+  // ページ送りは無い（2026-12-10 実測: 応答のキーは accessible_offices だけで、167社が1回で返った）
   const items = (JSON.parse(text).accessible_offices ?? []) as Array<{ code?: string; name?: string }>;
   return items
     .filter((o): o is { code: string; name?: string } => typeof o.code === "string" && o.code !== "")
