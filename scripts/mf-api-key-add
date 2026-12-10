@@ -1,0 +1,76 @@
+#!/bin/sh
+# MFの複数事業者APIキーを、mf-api の2本目以降のキーとして ~/.mf-api-keys/<名前> に置く。
+# キーは画面に出さず、ファイル（600）にだけ書く。
+# 先にそのキー「だけ」で MF のキー交換と事業者一覧を確かめ、通ったときだけ置く（失敗したら何も置かない・元のキーも残す）。
+#   使い方（あじさかさんの端末から）:
+#   ssh -t vps docker exec -it -u 10000 hermes-agent-h40j-hermes-agent-1 /opt/data/mcp/mf-api-key-add staff-01
+#   MF_API_MCP_DIR: mf-api-mcp の置き場（既定: このスクリプトの1つ上のフォルダ。/opt/data/mcp/mf-api-key-add は /opt/data/mcp/mf-api-mcp）
+set -eu
+name=${1:-}
+case "$name" in
+  '' | main | *[!A-Za-z0-9_-]*) echo "キーの名前を英数字・-・_ で1つ指定してください（例: staff-01。main は使えません）" >&2; exit 2 ;;
+esac
+self=$(readlink -f "$0")
+here=$(dirname "$self")
+if [ -n "${MF_API_MCP_DIR:-}" ]; then mcp=$MF_API_MCP_DIR
+elif [ -f "$here/../dist/apikey.js" ]; then mcp=$here/..
+else mcp=$here/mf-api-mcp
+fi
+[ -f "$mcp/dist/apikey.js" ] || { echo "mf-api-mcp が見つかりません: $mcp/dist/apikey.js" >&2; exit 2; }
+dir=${MF_API_KEYS_DIR:-$HOME/.mf-api-keys}
+[ -t 0 ] || { echo "端末から実行してください（ssh -t と docker exec -it を付ける）" >&2; exit 2; }
+umask 077
+mkdir -p "$dir"
+chmod 700 "$dir"
+if [ -e "$dir/$name" ]; then
+  printf '%s はもうあります。置き換えますか？ [y/N]: ' "$dir/$name"
+  read -r ans
+  [ "$ans" = y ] || [ "$ans" = Y ] || { echo "やめました"; exit 1; }
+fi
+tmp="$dir/.tmp.$$"
+check="$dir/.check.$$"
+cleanup() { stty echo 2>/dev/null || true; rm -f "$tmp"; rm -rf "$check"; }
+trap cleanup EXIT
+trap 'exit 130' INT TERM
+stty -echo  # 案内を出す前に表示を止める（早く貼り付けても画面に出ないように）
+printf 'APIキーを貼り付けて Enter（画面には出ません）: '
+IFS= read -r key || true
+stty echo
+echo
+key=$(printf '%s' "$key" | tr -d ' \r\n\t')
+[ -n "$key" ] || { echo "空でした。何も置いていません" >&2; exit 1; }
+len=${#key}
+if [ "$len" -lt 20 ]; then
+  key=
+  echo "NG: 貼り付けた文字は ${len} 文字で、APIキーとしては短すぎます。何も置いていません。" >&2
+  echo "  キーの名前やID・一覧に出る短い表示ではなく、発行（登録）したときに一度だけ出たキーの値を貼ってください。" >&2
+  exit 1
+fi
+printf '%s\n' "$key" >"$tmp"
+key=
+# 確かめは、置こうとしているキーだけで行う（主のキー・ほかのキーは読ませない）。名前も <名前> で出す
+mkdir "$check"
+ln -s "$tmp" "$check/$name"
+echo "このキーで見える事業者を確かめています…"
+if MF_API_KEY= MF_API_KEY_FILE=/nonexistent MF_API_KEYS_DIR="$check" MF_API_KEY_ADD_MCP="$mcp" \
+  node --input-type=module -e '
+    const { listOffices } = await import(process.env.MF_API_KEY_ADD_MCP + "/dist/apikey.js");
+    try {
+      const o = await listOffices();
+      console.log(`OK: このキーで ${o.length}社（会計の権限あり ${o.filter((x) => x.has_accounting).length}社）が見えます`);
+    } catch (e) {
+      const msg = String(e.message || e).split("\n")[0];
+      console.error("NG: このキーで事業者一覧を取れませんでした: " + msg);
+      if (/HTTP 40[13]/.test(msg)) console.error("  MF がこのキーを受け付けませんでした。発行したときに出たキーの値をそのまま貼ったか、アプリポータルでキーが無効になっていないかを確かめてください。");
+      process.exitCode = 1;
+    }
+  '
+then
+  mv -f "$tmp" "$dir/$name"
+  echo "置きました: $dir/$name"
+else
+  if [ -e "$dir/$name" ]; then echo "置いていません（前からある $dir/$name はそのままです）" >&2
+  else echo "置いていません" >&2
+  fi
+  exit 1
+fi
